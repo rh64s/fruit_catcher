@@ -3,4 +3,5 @@ export interface Fruit {
   image: string;
   column_id: number;
   fallDurationMs: number;
+  autoCollected: boolean;
 }

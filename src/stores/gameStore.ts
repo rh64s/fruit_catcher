@@ -7,7 +7,7 @@ export const useGameStore = defineStore("settings", () => {
   const score = ref<number>(0);
   const respawnTime = ref<number>(1000);
   const padPosition = ref<number>(0);
-  const columnsCount = ref<number>(6);
+  const columnsCount = ref<number>(9);
   const lives = ref<number>(3);
 
   function KILL() {

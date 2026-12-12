@@ -3,19 +3,35 @@ import { randInt } from "@/composables";
 import type { Fruit } from "@/entities/fruit";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import appleImage from "@/assets/icons/fruits/apple.png";
+import grapefruitImage from "@/assets/icons/fruits/grapefruit.png";
+import grushaImage from "@/assets/icons/fruits/grusha.png";
 import corzinaImage from "@/assets/backgrounds/corzina.png";
 import { useGameStore } from "@/stores/gameStore";
 import GameOverModal from "@/components/modals/GameOverModal.vue";
 
+const autoCollectDurationMs = 4000;
+const autoCollectCooldownMs = 5000;
 const columns = ref<Fruit[][]>([]);
-const elapsedMs = ref(0);
+const elapsedMs = ref(0); // собственно таймер
+const isPaused = ref(false);
+const autoCollectStatus = ref<"ready" | "active" | "cooldown">("ready");
+const autoCollectEndsAt = ref(0);
+const pendingLandings: Fruit[] = []; // тут просто если внезапно у фрукта анимация закончилась, но во время паузы не засчитали. в общем, микроконтенйре для засчёта
 let nextFruitId = 0;
 let startedAt = 0;
-let fruitTimer: ReturnType<typeof setInterval> | undefined;
-let clockTimer: ReturnType<typeof setInterval> | undefined;
+let fruitSpawnDeadline = 0;
+let fruitTimer: ReturnType<typeof setTimeout> | undefined;
+let clockTimer: ReturnType<typeof setTimeout> | undefined;
+let autoCollectTimer: ReturnType<typeof setTimeout> | undefined;
+
+const fruitImages: Fruit["image"][] = [appleImage, grapefruitImage, grushaImage];
 
 const gameStore = useGameStore();
 const isGameOver = computed(() => gameStore.lives === 0);
+const isAutoCollecting = computed(() => autoCollectStatus.value === "active");
+const autoCollectSecondsLeft = computed(() =>
+  Math.ceil(Math.max(0, autoCollectEndsAt.value - elapsedMs.value) / 1000),
+);
 const elapsedTime = computed(() => {
   const totalSeconds = Math.floor(elapsedMs.value / 1000);
   const minutes = Math.floor(totalSeconds / 60);
@@ -23,13 +39,51 @@ const elapsedTime = computed(() => {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 });
 
-function stopTimers() {
-  clearInterval(fruitTimer);
-  clearInterval(clockTimer);
+function getElapsedMs() {
+  return performance.now() - startedAt;
 }
 
 function updateClock() {
-  elapsedMs.value = performance.now() - startedAt;
+  elapsedMs.value = getElapsedMs();
+}
+
+function refreshClock() {
+  updateClock();
+  const nextSecond = (Math.floor(elapsedMs.value / 1000) + 1) * 1000;
+  clockTimer = setTimeout(refreshClock, Math.ceil(nextSecond - elapsedMs.value));
+}
+
+function scheduleFruit(delay = gameStore.respawnTime) {
+  fruitSpawnDeadline = getElapsedMs() + delay;
+  fruitTimer = setTimeout(() => {
+    spawnFruit();
+    scheduleFruit();
+  }, delay);
+}
+
+function scheduleAutoCollect() {
+  clearTimeout(autoCollectTimer);
+  const delay = Math.max(0, autoCollectEndsAt.value - getElapsedMs());
+  autoCollectTimer = setTimeout(() => {
+    updateClock();
+    if (isAutoCollecting.value) {
+      stopAutoCollect(autoCollectEndsAt.value);
+    } else {
+      autoCollectStatus.value = "ready";
+    }
+  }, Math.ceil(delay));
+}
+
+function stopAutoCollect(at = elapsedMs.value) {
+  autoCollectStatus.value = "cooldown";
+  autoCollectEndsAt.value = at + autoCollectCooldownMs;
+  if (!isPaused.value) scheduleAutoCollect();
+}
+
+function stopTimers() {
+  clearTimeout(fruitTimer);
+  clearTimeout(clockTimer);
+  clearTimeout(autoCollectTimer);
 }
 
 function startGame() {
@@ -39,9 +93,13 @@ function startGame() {
   columns.value = Array.from({ length: gameStore.columnsCount }, () => []);
   gameStore.setPadPosition(Math.floor(columns.value.length / 2));
   elapsedMs.value = 0;
+  isPaused.value = false;
+  autoCollectStatus.value = "ready";
+  autoCollectEndsAt.value = 0;
+  pendingLandings.length = 0;
   startedAt = performance.now();
-  fruitTimer = setInterval(spawnFruit, gameStore.respawnTime);
-  clockTimer = setInterval(updateClock, 1000);
+  scheduleFruit();
+  refreshClock();
 }
 
 function spawnFruit() {
@@ -54,9 +112,10 @@ function spawnFruit() {
 
   column.push({
     id: nextFruitId++,
-    image: appleImage,
+    image: fruitImages[randInt(0, fruitImages.length - 1)] ?? appleImage,
     column_id: columnIndex,
     fallDurationMs: randInt(1000, 6000),
+    autoCollected: isAutoCollecting.value,
   });
 }
 
@@ -65,8 +124,63 @@ const keys = {
   keysLeft: ["ArrowLeft", "KeyA"],
 };
 
+function togglePause() {
+  if (!isPaused.value) {
+    updateClock();
+    isPaused.value = true;
+    stopTimers();
+    if (isAutoCollecting.value) stopAutoCollect();
+    return;
+  }
+
+  const fruitDelay = Math.max(0, fruitSpawnDeadline - elapsedMs.value);
+  startedAt = performance.now() - elapsedMs.value;
+  isPaused.value = false;
+  // An animationend event can already be queued when Escape pauses the field.
+  for (const fruit of pendingLandings.splice(0)) {
+    onFruitLanded(fruit);
+  }
+  if (isGameOver.value) return;
+
+  scheduleFruit(fruitDelay);
+  refreshClock();
+  if (autoCollectStatus.value === "cooldown") scheduleAutoCollect();
+}
+
+function startAutoCollect() {
+  if (autoCollectStatus.value !== "ready") return;
+
+  updateClock();
+  autoCollectStatus.value = "active";
+  autoCollectEndsAt.value = elapsedMs.value + autoCollectDurationMs;
+  for (const column of columns.value) {
+    for (const fruit of column) {
+      fruit.autoCollected = true;
+    }
+  }
+  scheduleAutoCollect();
+}
+
+function releaseAutoCollect() {
+  if (isGameOver.value || !isAutoCollecting.value) return;
+
+  updateClock();
+  stopAutoCollect();
+}
+
 function onGlobalKeydown(e: KeyboardEvent) {
   if (isGameOver.value) return;
+
+  if (e.code === "Escape") {
+    if (!e.repeat) togglePause();
+    return;
+  }
+  if (e.code === "Space") {
+    e.preventDefault();
+    if (!e.repeat && !isPaused.value) startAutoCollect();
+    return;
+  }
+  if (isPaused.value || isAutoCollecting.value) return;
 
   if (keys.keysLeft.includes(e.code) && gameStore.padPosition > 0) {
     gameStore.padPosition -= 1;
@@ -75,18 +189,30 @@ function onGlobalKeydown(e: KeyboardEvent) {
   }
 }
 
+function onGlobalKeyup(e: KeyboardEvent) {
+  if (e.code === "Space") releaseAutoCollect();
+}
+
 onMounted(() => {
   startGame();
   window.addEventListener("keydown", onGlobalKeydown);
+  window.addEventListener("keyup", onGlobalKeyup);
+  window.addEventListener("blur", releaseAutoCollect); // на всякий если чел держит пробел и альтабнулся
 });
 
 onUnmounted(() => {
   stopTimers();
   window.removeEventListener("keydown", onGlobalKeydown);
+  window.removeEventListener("keyup", onGlobalKeyup);
+  window.removeEventListener("blur", releaseAutoCollect);
 });
 
 function onFruitLanded(fruit: Fruit) {
   if (isGameOver.value) return;
+  if (isPaused.value) {
+    pendingLandings.push(fruit);
+    return;
+  }
 
   const column = columns.value[fruit.column_id];
   if (!column) return;
@@ -95,7 +221,7 @@ function onFruitLanded(fruit: Fruit) {
   if (index === -1) return;
   column.splice(index, 1);
 
-  if (gameStore.padPosition === fruit.column_id) {
+  if (fruit.autoCollected || gameStore.padPosition === fruit.column_id) {
     gameStore.appendScore(1);
     return;
   }
@@ -117,24 +243,39 @@ function onFruitLanded(fruit: Fruit) {
       <p>
         Время: {{ elapsedTime }} · Жизни: {{ gameStore.lives }} · Поймано: {{ gameStore.score }}
       </p>
+      <p v-if="autoCollectStatus === 'active'">Автосбор: {{ autoCollectSecondsLeft }} с</p>
+      <p v-else-if="autoCollectStatus === 'cooldown'">
+        Восстановление: {{ autoCollectSecondsLeft }} с
+      </p>
+      <p v-else>Автосбор готов</p>
     </div>
-    <div class="holderColumns" :class="{ 'game-over': isGameOver }">
+    <div
+      class="holderColumns"
+      :class="{ 'game-stopped': isPaused || isGameOver, 'auto-collecting': isAutoCollecting }"
+    >
       <div class="column" v-for="(column, index) in columns" :key="index">
         <div>
           <div
             class="fruit"
             v-for="fruit in column"
             :key="fruit.id"
+            :class="{ 'auto-collected': fruit.autoCollected }"
             :style="{ '--time-for-animation': `${fruit.fallDurationMs}ms` }"
-            @animationend="onFruitLanded(fruit)"
+            @animationend.self="onFruitLanded(fruit)"
           >
             <img class="fruit-img" :src="fruit.image" alt="Fruit" width="48" />
           </div>
         </div>
-        <img class="pad" :src="corzinaImage" v-if="gameStore.padPosition === index" />
+        <img
+          v-if="gameStore.padPosition === index && !isAutoCollecting"
+          class="pad"
+          :src="corzinaImage"
+        />
       </div>
     </div>
-    <p class="text-help">Используйте стрелки вправо и влево для управления</p>
+    <p class="text-help">
+      {{ isPaused ? "Пауза · Esc: продолжить" : "← →: движение · Пробел: автосбор · Esc: пауза" }}
+    </p>
   </div>
   <GameOverModal
     :is-open="isGameOver"
@@ -147,6 +288,8 @@ function onFruitLanded(fruit: Fruit) {
 
 <style scoped>
 .text-help {
+  color: white;
+  text-align: center;
 }
 
 .holder {
@@ -182,6 +325,16 @@ function onFruitLanded(fruit: Fruit) {
   height: 80%;
   width: fit-content;
   border: 2px solid #020202;
+  background-color: transparent;
+  transition: background-color 200ms ease;
+}
+
+.holderColumns.auto-collecting {
+  background-color: rgba(68, 116, 148, 0.5);
+}
+
+.holderColumns.game-stopped {
+  transition: none;
 }
 
 .column {
@@ -204,7 +357,11 @@ function onFruitLanded(fruit: Fruit) {
   animation-duration: var(--time-for-animation, 4s);
 }
 
-.game-over .fruit {
+.fruit.auto-collected {
+  animation-duration: 1ms;
+}
+
+.game-stopped .fruit {
   animation-play-state: paused;
 }
 
