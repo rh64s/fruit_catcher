@@ -8,21 +8,43 @@ import { useGameStore } from "@/stores/gameStore";
 import GameOverModal from "@/components/modals/GameOverModal.vue";
 
 const columns = ref<Fruit[][]>([]);
+const elapsedMs = ref(0);
 let nextFruitId = 0;
+let startedAt = 0;
+let fruitTimer: ReturnType<typeof setInterval> | undefined;
+let clockTimer: ReturnType<typeof setInterval> | undefined;
 
 const gameStore = useGameStore();
+const isGameOver = computed(() => gameStore.lives === 0);
+const elapsedTime = computed(() => {
+  const totalSeconds = Math.floor(elapsedMs.value / 1000);
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+});
 
-for (let i = 0; i < gameStore.columnsCount; i++) {
-  columns.value.push([]);
+function stopTimers() {
+  clearInterval(fruitTimer);
+  clearInterval(clockTimer);
 }
 
-const fruitFall = computed(() => ({
-  "--time-for-animation": `${Math.floor(20 / gameStore.speed)}s`,
-}));
+function updateClock() {
+  elapsedMs.value = performance.now() - startedAt;
+}
 
-let timer: ReturnType<typeof setTimeout> | undefined;
+function startGame() {
+  stopTimers();
+  gameStore.clearScore();
+  gameStore.resetLive();
+  columns.value = Array.from({ length: gameStore.columnsCount }, () => []);
+  gameStore.setPadPosition(Math.floor(columns.value.length / 2));
+  elapsedMs.value = 0;
+  startedAt = performance.now();
+  fruitTimer = setInterval(spawnFruit, gameStore.respawnTime);
+  clockTimer = setInterval(updateClock, 1000);
+}
 
-function стартФруктопада() {
+function spawnFruit() {
   const columnIndex = randInt(0, columns.value.length - 1);
   const column = columns.value[columnIndex];
   if (!column) {
@@ -34,6 +56,7 @@ function стартФруктопада() {
     id: nextFruitId++,
     image: appleImage,
     column_id: columnIndex,
+    fallDurationMs: randInt(1000, 6000),
   });
 }
 
@@ -43,44 +66,45 @@ const keys = {
 };
 
 function onGlobalKeydown(e: KeyboardEvent) {
-  if (
-    keys["keysLeft"]
-      .map((value) => {
-        return value;
-      })
-      .includes(e.key) &&
-    gameStore.padPosition > 0
-  ) {
+  if (isGameOver.value) return;
+
+  if (keys.keysLeft.includes(e.code) && gameStore.padPosition > 0) {
     gameStore.padPosition -= 1;
-  } else if (
-    keys["keysRight"]
-      .map((value) => {
-        return value;
-      })
-      .includes(e.key) &&
-    gameStore.padPosition < columns.value.length - 1
-  ) {
+  } else if (keys.keysRight.includes(e.code) && gameStore.padPosition < columns.value.length - 1) {
     gameStore.padPosition += 1;
   }
 }
 
 onMounted(() => {
-  timer = setInterval(стартФруктопада, gameStore.respawnTime);
-  gameStore.padPosition = Math.floor(columns.value.length / 2);
+  startGame();
   window.addEventListener("keydown", onGlobalKeydown);
 });
 
 onUnmounted(() => {
-  clearInterval(timer);
+  stopTimers();
   window.removeEventListener("keydown", onGlobalKeydown);
 });
 
 function onFruitLanded(fruit: Fruit) {
+  if (isGameOver.value) return;
+
+  const column = columns.value[fruit.column_id];
+  if (!column) return;
+
+  const index = column.findIndex((item) => item.id === fruit.id);
+  if (index === -1) return;
+  column.splice(index, 1);
+
   if (gameStore.padPosition === fruit.column_id) {
     gameStore.appendScore(1);
-  } else {
+    return;
   }
-  columns.value[fruit.column_id]?.shift();
+
+  gameStore.KILL();
+  if (isGameOver.value) {
+    updateClock();
+    stopTimers();
+  }
 }
 </script>
 
@@ -88,16 +112,20 @@ function onFruitLanded(fruit: Fruit) {
   <!-- типа будут колонки -->
 
   <div class="holder">
-    <p class="score">Поймано: {{ gameStore.score }}</p>
-    <div></div>
-    <div class="holderColumns">
+    <div class="score">
+      <p>Игрок: {{ gameStore.nickname }}</p>
+      <p>
+        Время: {{ elapsedTime }} · Жизни: {{ gameStore.lives }} · Поймано: {{ gameStore.score }}
+      </p>
+    </div>
+    <div class="holderColumns" :class="{ 'game-over': isGameOver }">
       <div class="column" v-for="(column, index) in columns" :key="index">
         <div>
           <div
             class="fruit"
             v-for="fruit in column"
             :key="fruit.id"
-            :style="fruitFall"
+            :style="{ '--time-for-animation': `${fruit.fallDurationMs}ms` }"
             @animationend="onFruitLanded(fruit)"
           >
             <img class="fruit-img" :src="fruit.image" alt="Fruit" width="48" />
@@ -108,9 +136,13 @@ function onFruitLanded(fruit: Fruit) {
     </div>
     <p class="text-help">Используйте стрелки вправо и влево для управления</p>
   </div>
-  <div class="modal">
-    <GameOverModal :is-open="gameStore.opened"></GameOverModal>
-  </div>
+  <GameOverModal
+    :is-open="isGameOver"
+    :status="elapsedMs > 10_000 ? 'win' : 'lose'"
+    :time="elapsedTime"
+    :score="gameStore.score"
+    @restart="startGame"
+  />
 </template>
 
 <style scoped>
@@ -131,6 +163,9 @@ function onFruitLanded(fruit: Fruit) {
   font-size: 20px;
   font-family: monospace;
   color: white;
+  max-width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 
 .pad {
@@ -167,6 +202,10 @@ function onFruitLanded(fruit: Fruit) {
   animation-name: fall;
   animation-timing-function: linear;
   animation-duration: var(--time-for-animation, 4s);
+}
+
+.game-over .fruit {
+  animation-play-state: paused;
 }
 
 @keyframes fall {

@@ -2,19 +2,16 @@ import { ref } from "vue";
 import { defineStore } from "pinia";
 
 export const useGameStore = defineStore("settings", () => {
-  const speed = ref<number>(7.0); // типа скорость как быстро фрукты будут падать с небес
+  const nickname = ref("");
   const opened = ref<boolean>(false);
   const score = ref<number>(0);
-  const respawnTime = ref<number>(3000);
+  const respawnTime = ref<number>(1000);
   const padPosition = ref<number>(0);
   const columnsCount = ref<number>(6);
   const lives = ref<number>(3);
-  function setSpeed(value: number) {
-    speed.value = value;
-  }
 
   function KILL() {
-    lives.value -= 1;
+    lives.value = Math.max(0, lives.value - 1);
   }
 
   function resetLive() {
@@ -54,18 +51,20 @@ export const useGameStore = defineStore("settings", () => {
   }
 
   return {
-    speed,
+    nickname,
     opened,
     respawnTime,
     padPosition,
     columnsCount,
     score,
-    setSpeed,
+    lives,
     flipOpenedState,
     setRespawnTime: setRespawnTime,
     setPadPosition,
     setColumnsCount,
     appendScore,
     clearScore,
+    KILL,
+    resetLive,
   };
 });

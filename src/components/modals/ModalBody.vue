@@ -2,11 +2,12 @@
 import imgClose from "@/assets/icons/close.png";
 import Button from "@/components/ui/button/AppButton.vue";
 
+defineProps<{ hideClose?: boolean }>();
 defineEmits<{ (e: "close"): void }>();
 </script>
 <template>
   <div class="modal">
-    <div class="modal-bar">
+    <div v-if="!hideClose" class="modal-bar">
       <Button
         :style="{ width: '40px', height: '40px' }"
         :path-to-icon="imgClose"

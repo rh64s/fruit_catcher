@@ -48,7 +48,11 @@ img {
   font-size: 1.2rem;
 }
 
-.button:hover {
+.button:disabled {
+  opacity: 0.5;
+}
+
+.button:not(:disabled):hover {
   transform: scale(1.3);
   cursor: pointer;
 }
